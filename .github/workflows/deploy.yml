@@ -1,0 +1,72 @@
+name: Unzip, Build and Deploy SUNNY
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate project (unzip if a ZIP is in the repo root)
+        id: src
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Using archive: $ZIP"
+            rm -rf _sunny_src
+            mkdir _sunny_src
+            unzip -q -o "$ZIP" -d _sunny_src
+            PKG=$(find _sunny_src -name package.json -not -path "*/node_modules/*" | head -n 1)
+          else
+            echo "No ZIP found; using repository files"
+            PKG=$(find . -maxdepth 2 -name package.json -not -path "*/node_modules/*" | head -n 1)
+          fi
+          if [ -z "$PKG" ]; then echo "::error::package.json not found"; exit 1; fi
+          DIR=$(dirname "$PKG")
+          echo "Project dir: $DIR"
+          ls -la "$DIR"
+          if [ ! -f "$DIR/index.html" ] || [ ! -d "$DIR/src" ]; then echo "::error::index.html or src/ missing in $DIR"; exit 1; fi
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: npm install --no-audit --no-fund
+
+      - name: Type check (informational)
+        working-directory: ${{ steps.src.outputs.dir }}
+        continue-on-error: true
+        run: npx tsc --noEmit
+
+      - name: Build
+        working-directory: ${{ steps.src.outputs.dir }}
+        run: npm run build
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.src.outputs.dir }}/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
